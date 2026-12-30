@@ -1,0 +1,32 @@
+# Secrets & credentials — NEVER commit
+.env
+.env.*
+*.key
+*.pem
+*token*
+connect-personal-api-*
+
+# Plaintext personal health / GPS data — NEVER commit
+data/
+*.parquet
+*.duckdb
+*.sqlite
+*.db
+*.fit
+*.zip
+studio_bundle.json
+privacy_centers.json
+sync_state.json
+etl_summary.json
+models_output.json
+desktop/dist/
+exports/runlingo_template.html
+parva_runalyze_studio.html
+
+# Python / OS artifacts
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+Thumbs.db

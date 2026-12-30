@@ -1,0 +1,109 @@
+name: Weekly Garmin Sync & Encrypted Pages Deploy
+
+on:
+  schedule:
+    # Monday 04:00 UTC = Sunday 9:00 PM Arizona (America/Phoenix, always UTC-7, no DST)
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      skip_garmin:
+        description: 'Skip Garmin API pull and only rebuild/re-encrypt from vault'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: runlingo-sync-pages
+  cancel-in-progress: false
+
+jobs:
+  sync-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r desktop/requirements-desktop.txt cryptography
+
+      - name: Decrypt encrypted lakehouse vault
+        env:
+          RUNLINGO_PASSPHRASE: ${{ secrets.RUNLINGO_PASSPHRASE }}
+        run: |
+          if [ -z "$RUNLINGO_PASSPHRASE" ]; then
+            echo "::error::Missing RUNLINGO_PASSPHRASE repository secret."
+            exit 1
+          fi
+          if [ ! -f vault/studio_vault.tar.gz.enc ]; then
+            echo "::error::vault/studio_vault.tar.gz.enc not found yet. Run initial encrypt & push."
+            exit 1
+          fi
+          python scripts/crypto_vault.py unpack-vault --src vault/studio_vault.tar.gz.enc --root .
+
+      - name: Pull new Garmin data & rebuild dashboard (graceful on cloud IP blocks)
+        env:
+          GARMIN_PERSONAL_API_KEY: ${{ secrets.GARMIN_PERSONAL_API_KEY }}
+          SKIP_GARMIN: ${{ github.event.inputs.skip_garmin || 'false' }}
+        run: |
+          set +e
+          if [ "$SKIP_GARMIN" = "true" ] || [ -z "$GARMIN_PERSONAL_API_KEY" ]; then
+            echo "Skipping Garmin API pull (skip=$SKIP_GARMIN, key_set=$([ -n "$GARMIN_PERSONAL_API_KEY" ] && echo yes || echo no))."
+            python desktop/refresh_all.py --skip-api --trigger github_actions_rebuild
+          else
+            python desktop/refresh_all.py --trigger github_actions_weekly
+            RC=$?
+            if [ $RC -ne 0 ]; then
+              echo "::warning::Garmin Personal API pull returned exit $RC (Garmin sometimes blocks cloud IPs with HTTP 500). Rebuilding from existing encrypted vault instead."
+              python desktop/refresh_all.py --skip-api --trigger github_actions_fallback
+            fi
+          fi
+
+      - name: Re-encrypt dashboard & vault (ZERO plaintext data committed)
+        env:
+          RUNLINGO_PASSPHRASE: ${{ secrets.RUNLINGO_PASSPHRASE }}
+        run: |
+          python scripts/crypto_vault.py encrypt-app --src desktop/dist/parva_runalyze_studio.html --dst docs/app.enc.json
+          python scripts/crypto_vault.py pack-vault --root . --dst vault/studio_vault.tar.gz.enc
+
+      - name: Commit updated encrypted blobs only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/app.enc.json vault/studio_vault.tar.gz.enc
+          if git diff --cached --quiet; then
+            echo "No encrypted changes to commit."
+          else
+            git commit -m "chore(sync): update encrypted Runlingo vault & dashboard"
+            git push
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
