@@ -235,7 +235,7 @@ def _api_get(
     for attempt in range(2):
         headers = {
             "Authorization": f"Bearer {bearer_box['token']}",
-            "Accept": "application/octet-stream, application/zip" if expect_bytes else "application/json",
+            "Accept": "*/*" if expect_bytes else "application/json",
         }
         r = client.get(url, headers=headers, params=params)
         if r.status_code == 401 and attempt == 0:
